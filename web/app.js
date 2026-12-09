@@ -49,12 +49,12 @@ const FAULT = localized({
   HOST_LOG_WRITE_FAILED: "Can't write logs",
 });
 const SOURCE = localized({ ui: 'Web', cli: 'Terminal', mcp: 'AI agent', http: 'API', daemon: 'voloo' });
-const DONE = localized({ on: 'switched on', off: 'switched off', discharge: 'discharged', cycle: 'power-cycled', nickname: 'renamed', firmware_update: 'updated firmware', firmware_rollback: 'rolled back firmware' });
-const FAIL = localized({ on: 'switch on', off: 'switch off', discharge: 'discharge', cycle: 'power-cycle', nickname: 'rename', firmware_update: 'update firmware on', firmware_rollback: 'roll back firmware on' });
+const DONE = localized({ on: 'switched on', off: 'switched off', discharge: 'discharged', cycle: 'power-cycled', nickname: 'renamed', vin_guard: 'updated battery protection', firmware_update: 'updated firmware', firmware_rollback: 'rolled back firmware' });
+const FAIL = localized({ on: 'switch on', off: 'switch off', discharge: 'discharge', cycle: 'power-cycle', nickname: 'rename', vin_guard: 'change battery protection on', firmware_update: 'update firmware on', firmware_rollback: 'roll back firmware on' });
 const ACTION_STYLE = {
   on: ['var(--volt)', ICON.bolt], off: ['var(--text-2)', ICON.off], discharge: ['var(--apricot)', ICON.drain],
   firmware_update: ['var(--sky)', ICON.cycle], firmware_rollback: ['var(--lilac)', ICON.cycle],
-  cycle: ['var(--sky)', ICON.cycle], nickname: ['var(--lilac)', ICON.pencil],
+  cycle: ['var(--sky)', ICON.cycle], nickname: ['var(--lilac)', ICON.pencil], vin_guard: ['var(--apricot)', ICON.pencil],
 };
 
 // ---------- state ----------
@@ -62,7 +62,7 @@ const state = {
   devices: new Map(), history: new Map(), pending: new Map(), unknown: new Map(),
   ops: [], faults: [], view: 'devices', feed: 'all', filter: '', live: false,
   sheet: null, cycleMs: 1000, cycleDischarge: true,
-  firmwareFiles: new Map(), firmwareMeta: new Map(), firmwareBoot: new Map(),
+  firmwareFiles: new Map(), firmwareMeta: new Map(), firmwareBoot: new Map(), vinGuard: new Map(),
   localPending: new Set(), lockPending: new Set(),
 };
 let signedOut = false;
@@ -162,7 +162,7 @@ function chipText(d) {
   const pending = state.pending.get(d.uid);
   if (firmwareActive(d)) return firmwareStage(d.firmware.stage);
   if (!d.online) return tr('Offline');
-  if (pending) return { on: tr('Switching on'), off: tr('Switching off'), discharge: tr('Discharging'), cycle: tr('Cycling'), nickname: tr('Renaming') }[pending] || tr('Working');
+  if (pending) return { on: tr('Switching on'), off: tr('Switching off'), discharge: tr('Discharging'), cycle: tr('Cycling'), nickname: tr('Renaming'), vin_guard: tr('Saving') }[pending] || tr('Working');
   if (s.power_state === 'TURNING_ON') return tr('Switching on');
   if (s.power_state === 'DISCHARGING') return tr('Discharging');
   if (s.busy) return tr('Busy');
@@ -299,6 +299,7 @@ async function act(d, action, method, path, body) {
     const r = await api(method, path, body);
     const current = state.devices.get(d.uid);
     if (current && action === 'nickname') current.nickname = r.nickname ?? body.nickname;
+    if (action === 'vin_guard' && r.vin_guard) state.vinGuard.set(d.uid, r.vin_guard);
     if (current && action.startsWith('firmware_')) {
       current.identity = r.identity || current.identity;
       current.firmware = { stage: 'completed', percent: 100 };
@@ -338,6 +339,23 @@ const power = (d, action) => act(d, action, 'POST', `/v1/devices/${enc(d.uid)}/p
 const toggle = (d) => d && power(d, d.status && d.status.output_enabled ? 'off' : 'on');
 const cycle = (d) => act(d, 'cycle', 'POST', `/v1/devices/${enc(d.uid)}/cycle`, { off_ms: state.cycleMs, discharge: state.cycleDischarge });
 const rename = (d, nickname) => act(d, 'nickname', 'PUT', `/v1/devices/${enc(d.uid)}/nickname`, { nickname });
+// VIN guard (battery protection). null = firmware without it; undefined = not read yet.
+async function refreshGuard(uid) {
+  try { const r = await api('GET', `/v1/devices/${enc(uid)}/vin-guard`); state.vinGuard.set(uid, r.supported ? r.vin_guard : null); render(); }
+  catch { /* Offline or busy: keep the last known value. */ }
+}
+const GUARD_MV = [1000, 30000], GUARD_MS = [1000, 60000];
+// Inputs are volts and seconds; returns { patch } or { error }.
+function guardPatch(enabled, offV, onV, offS, onS) {
+  const mv = (v) => Math.round(Number(v) * 1000), ms = (v) => Math.round(Number(v) * 1000);
+  const patch = { enabled, off_below_mv: mv(offV), on_at_mv: mv(onV), off_hold_ms: ms(offS), on_hold_ms: ms(onS) };
+  const inRange = (x, [lo, hi]) => Number.isInteger(x) && x >= lo && x <= hi;
+  if (!inRange(patch.off_below_mv, GUARD_MV) || !inRange(patch.on_at_mv, GUARD_MV)) return { error: tr('Voltages must be 1–30 V.') };
+  if (patch.on_at_mv < patch.off_below_mv) return { error: tr('Switch-on voltage must be at least the switch-off voltage.') };
+  if (!inRange(patch.off_hold_ms, GUARD_MS) || !inRange(patch.on_hold_ms, GUARD_MS)) return { error: tr('Hold times must be 1–60 s so measurement noise cannot toggle the output.') };
+  return { patch };
+}
+const saveGuard = (d, patch) => act(d, 'vin_guard', 'PUT', `/v1/devices/${enc(d.uid)}/vin-guard`, patch);
 async function setLock(d, locked) {
   if (!state.live || signedOut || state.lockPending.has(d.uid)) return;
   state.lockPending.add(d.uid);
@@ -451,6 +469,7 @@ function updateTile(t, d) {
   if (state.unknown.has(d.uid)) { note = tr('Result unknown — check before acting'); cls = 'bad'; }
   else if (!d.online) { note = tr`${offlineReason(d)} · output keeps its last state`; cls = 'quiet'; }
   else if (faults.length) { note = FAULT[faults[0].code] || faults[0].code; cls = faults[0].severity === 'error' ? 'bad' : ''; }
+  else if (s.undervoltage) note = tr('Input voltage low · held off');
   else if (!s.output_enabled && !s.busy && s.vout_valid && s.vout_mv > 1000) note = tr`Load still holds ${v2(s.vout_mv)} V`;
   t.note.textContent = note;
   t.note.className = `tile-note ${cls}`;
@@ -468,6 +487,7 @@ function openSheet(uid) {
   state.sheet.update(state.devices.get(uid));
   state.sheet.close.focus();
   refreshFirmware(uid);
+  refreshGuard(uid);
 }
 function cancelHolds(root) { root.querySelectorAll('button').forEach((b) => b.cancelHold?.()); }
 const closeSheet = () => { const dlg = $('sheet'); cancelHolds(dlg); if (dlg.open) dlg.close(); };
@@ -522,6 +542,44 @@ function makeSheet(uid) {
   });
   holdable(firmwareStart, { onFire: () => updateFirmware(current()), hint: (b) => relabel(b, tr('Keep holding…')) });
   holdable(firmwareRollback, { onFire: () => updateFirmware(current(), true), hint: (b) => relabel(b, tr('Keep holding…')) });
+  const guardSwitch = h('input', { type: 'checkbox', role: 'switch', 'aria-label': tr('Battery protection') });
+  const guardNum = (label, min, max, step, unit) => {
+    const input = h('input', { type: 'number', min, max, step, inputmode: 'decimal', class: 'guard-num', 'aria-label': label });
+    return [input, h('label', { class: 'guard-cell' }, micro(label), h('span', { class: 'guard-input' }, input, h('small', {}, unit)))];
+  };
+  const [gOff, gOffCell] = guardNum(tr('Off below'), 1, 30, 0.1, 'V');
+  const [gOffHold, gOffHoldCell] = guardNum(tr('for'), 1, 60, 0.5, 's');
+  const [gOn, gOnCell] = guardNum(tr('On at or above'), 1, 30, 0.1, 'V');
+  const [gOnHold, gOnHoldCell] = guardNum(tr('for'), 1, 60, 0.5, 's');
+  const guardSave = h('button', { class: 'pill-btn primary' }, tr('Save'));
+  const guardReset = h('button', { class: 'pill-btn' }, tr('Cancel'));
+  const guardNote = h('p', { class: 'firmware-note guard-note', role: 'status', 'aria-live': 'polite' });
+  const guardDesc = h('span', { class: 'desc' });
+  const guardTitle = h('div', { class: 'group-title' }, micro(tr('Battery protection')));
+  const guardGroup = h('div', { class: 'group' },
+    h('div', { class: 'item' }, h('span', { class: 'k' }, h('b', {}, tr('Switch by input voltage')), guardDesc), h('label', { class: 'switch' }, guardSwitch)),
+    h('div', { class: 'field guard-grid' }, gOffCell, gOffHoldCell, gOnCell, gOnHoldCell),
+    h('div', { class: 'field guard-actions' }, h('div', { class: 'guard-buttons' }, guardSave, guardReset), guardNote));
+  const guardInputs = [guardSwitch, gOff, gOffHold, gOn, gOnHold];
+  const guardForm = () => guardPatch(guardSwitch.checked, gOff.value, gOn.value, gOffHold.value, gOnHold.value);
+  const fillGuard = (g) => {
+    guardSwitch.checked = !!g.enabled;
+    gOff.value = g.off_below_mv / 1000; gOn.value = g.on_at_mv / 1000;
+    gOffHold.value = g.off_hold_ms / 1000; gOnHold.value = g.on_hold_ms / 1000;
+  };
+  const guardChanged = () => {
+    const g = state.vinGuard.get(uid); const f = guardForm();
+    return !!g && (!f.patch || Object.keys(f.patch).some((k) => f.patch[k] !== g[k]));
+  };
+  for (const el of guardInputs) el.addEventListener(el === guardSwitch ? 'change' : 'input', () => { sheet.guardEditing = guardChanged(); sheet.update(current()); });
+  guardSave.addEventListener('click', async () => {
+    const d = current(); const f = guardForm();
+    if (!d || !f.patch || !canAct(d)) return;
+    sheet.guardEditing = false;
+    await saveGuard(d, f.patch);
+    refreshGuard(uid);
+  });
+  guardReset.addEventListener('click', () => { sheet.guardEditing = false; const g = state.vinGuard.get(uid); if (g) fillGuard(g); sheet.update(current()); });
   const recentTitle = h('div', { class: 'group-title' }, micro(tr('Recent activity')));
   const recent = h('div', { class: 'group' });
 
@@ -533,6 +591,7 @@ function makeSheet(uid) {
     h('div', { class: 'group' },
       h('div', { class: 'field' }, micro(tr('Off for')), cycleSeg),
       h('div', { class: 'item' }, h('span', { class: 'k' }, h('b', {}, tr('Discharge before waiting')), h('span', { class: 'desc' }, tr('Wait only once VOUT ≤ 1 V is confirmed'))), h('label', { class: 'switch' }, dischargeFirst))),
+    guardTitle, guardGroup,
     faultsTitle, faultsGroup,
     h('div', { class: 'group-title' }, micro(tr('Access'))),
     h('div', { class: 'group' }, h('div', { class: 'item' }, h('span', { class: 'k' }, h('b', {}, tr('Allow changes')), lockDesc), h('label', { class: 'switch' }, lockSwitch))),
@@ -634,6 +693,25 @@ function makeSheet(uid) {
     lockSwitch.checked = !d.locked;
     lockSwitch.disabled = !state.live || signedOut || state.lockPending.has(uid) || d.lock_source === 'config';
     lockDesc.textContent = d.lock_source === 'config' ? tr('Locked in config.toml') : d.locked ? tr('Locked — no app, script or agent can switch or rename it') : tr('Web, Terminal, AI agents and the API can switch it');
+
+    const guard = state.vinGuard.get(uid);
+    guardTitle.hidden = guardGroup.hidden = !guard;
+    if (guard) {
+      if (!sheet.guardEditing) fillGuard(guard);
+      const f = guardForm();
+      const busy = s.busy || s.discharge_enabled || state.pending.has(uid);
+      for (const el of guardInputs) el.disabled = !can;
+      guardSave.disabled = !can || busy || !sheet.guardEditing || !f.patch;
+      guardReset.hidden = guardSave.hidden = !sheet.guardEditing;
+      guardDesc.textContent = s.undervoltage ? tr('Input voltage is low: output held off until it recovers.')
+        : guard.enabled ? tr('On: the device switches the output by itself. On/Off from here can be overridden.')
+          : tr('Off: the output only changes when you switch it.');
+      guardNote.textContent = sheet.guardEditing && f.error ? f.error
+        : sheet.guardEditing && f.patch?.enabled && !guard.enabled ? tr('Once saved, the output switches on by itself when the input voltage is high enough.')
+          : sheet.guardEditing && f.patch && f.patch.on_at_mv === f.patch.off_below_mv ? tr('Tip: a switch-on voltage above the switch-off voltage keeps a recovering battery from cycling.')
+            : sheet.guardEditing ? tr('Stored on the device.') : '';
+      guardNote.hidden = !guardNote.textContent;
+    }
 
     const shown = [...activeFaults(d), ...recentEvents(d)];
     faultsTitle.hidden = faultsGroup.hidden = !shown.length;

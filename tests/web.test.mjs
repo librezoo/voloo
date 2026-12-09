@@ -207,3 +207,20 @@ test('online firmware requires protected initialization and sends no local file 
   d.run('VolooI18n.setLanguage("zh-Hans")');
   assert.equal(d.run('firmwareStage("downloading")'), '正在下载加密固件');
 });
+
+test('battery protection converts volts/seconds, rejects jitter-prone holds, and saves only through act', async () => {
+  const d = dashboard();
+  const ok = d.run('guardPatch(true, "6.6", "7.0", "5", "2.5")');
+  assert.deepEqual({ ...ok.patch }, { enabled: true, off_below_mv: 6600, on_at_mv: 7000, off_hold_ms: 5000, on_hold_ms: 2500 });
+  for (const args of ['true, "6.6", "6.5", "5", "3"', 'true, "6.6", "6.6", "0.5", "3"', 'true, "6.6", "6.6", "5", "61"', 'true, "0.5", "6.6", "5", "3"', 'true, "x", "6.6", "5", "3"']) {
+    assert.ok(d.run(`guardPatch(${args})`).error, args);
+  }
+  d.run('state.live = true; globalThis.device = { uid: "a", online: true, status: {} }; state.devices.set("a", device);');
+  d.run('api = async (method, path, body) => { globalThis.sent = [method, path, body]; return { vin_guard: { ...body } }; };');
+  await d.run('saveGuard(device, guardPatch(true, "6.6", "6.6", "5", "3").patch)');
+  assert.equal(d.run('sent[0] + " " + sent[1]'), 'PUT /v1/devices/a/vin-guard');
+  assert.equal(d.run('state.vinGuard.get("a").off_below_mv'), 6600);
+  d.run('device.locked = true; sent = null;');
+  await d.run('saveGuard(device, guardPatch(false, "6.6", "6.6", "5", "3").patch)');
+  assert.equal(d.run('sent'), null);
+});

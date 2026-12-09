@@ -29,6 +29,12 @@ pub const CAP_NICKNAME: u16 = 0x0020;
 pub const CAP_USB_ISP: u16 = 0x0400;
 pub const CAP_AB_UPDATE: u16 = 0x0800;
 pub const CAP_SEALED: u16 = 0x1000;
+pub const CAP_VIN_GUARD: u16 = 0x2000;
+/// Holding registers of the persistent VIN guard (FC03 read, FC16 exact-block write).
+pub const VIN_GUARD_BLOCK: (u16, u16) = (0x0600, 5);
+pub const VIN_GUARD_MV: std::ops::RangeInclusive<u16> = 1000..=30000;
+/// The lower bound keeps ADC jitter from toggling the output.
+pub const VIN_GUARD_HOLD_MS: std::ops::RangeInclusive<u16> = 1000..=60000;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -38,6 +44,8 @@ pub enum ProtocolError {
     BadRange,
     #[error("nickname: {0}")]
     BadNickname(&'static str),
+    #[error("VIN guard: {0}")]
+    BadVinGuard(&'static str),
     #[error("malformed reply: {0}")]
     Malformed(&'static str),
 }
@@ -229,6 +237,117 @@ pub fn write_control(uid: Uid, command: Command) -> Request {
         frame,
         label: format!("control {}", command.name()),
     }
+}
+
+/// Persistent VIN guard: while enabled the device turns its output off after VIN stays
+/// below `off_below_mv` for `off_hold_ms`, and back on by itself after VIN stays at or
+/// above `on_at_mv` for `on_hold_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct VinGuard {
+    pub enabled: bool,
+    pub off_below_mv: u16,
+    pub on_at_mv: u16,
+    pub off_hold_ms: u16,
+    pub on_hold_ms: u16,
+}
+impl Default for VinGuard {
+    /// The firmware default: disabled, 6.6 V, 5 s off, 3 s on.
+    fn default() -> Self {
+        VinGuard {
+            enabled: false,
+            off_below_mv: 6600,
+            on_at_mv: 6600,
+            off_hold_ms: 5000,
+            on_hold_ms: 3000,
+        }
+    }
+}
+impl VinGuard {
+    /// Same rules as the firmware, so a refused write is caught before it is sent.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if !VIN_GUARD_MV.contains(&self.off_below_mv) || !VIN_GUARD_MV.contains(&self.on_at_mv) {
+            return Err(ProtocolError::BadVinGuard(
+                "voltages must be 1000..30000 mV (1.0..30.0 V)",
+            ));
+        }
+        if self.on_at_mv < self.off_below_mv {
+            return Err(ProtocolError::BadVinGuard(
+                "on_at_mv must be at least off_below_mv",
+            ));
+        }
+        if !VIN_GUARD_HOLD_MS.contains(&self.off_hold_ms)
+            || !VIN_GUARD_HOLD_MS.contains(&self.on_hold_ms)
+        {
+            return Err(ProtocolError::BadVinGuard(
+                "hold times must be 1000..60000 ms (1..60 s); shorter holds would toggle on ADC jitter",
+            ));
+        }
+        Ok(())
+    }
+    pub fn registers(&self) -> [u16; 5] {
+        [
+            self.enabled as u16,
+            self.off_below_mv,
+            self.on_at_mv,
+            self.off_hold_ms,
+            self.on_hold_ms,
+        ]
+    }
+    pub fn decode(r: &[u16]) -> Result<Self, ProtocolError> {
+        if r.len() != 5 || r[0] > 1 {
+            return Err(ProtocolError::Malformed(
+                "VIN guard block must be 5 registers",
+            ));
+        }
+        Ok(VinGuard {
+            enabled: r[0] == 1,
+            off_below_mv: r[1],
+            on_at_mv: r[2],
+            off_hold_ms: r[3],
+            on_hold_ms: r[4],
+        })
+    }
+}
+
+/// FC03 read; only the VIN guard block is readable as a block.
+pub fn read_holding(uid: Uid, start: u16, count: u16) -> Result<Request, ProtocolError> {
+    let (lo, n) = VIN_GUARD_BLOCK;
+    if count == 0 || start < lo || start as u32 + count as u32 > lo as u32 + n as u32 {
+        return Err(ProtocolError::BadRange);
+    }
+    let mut payload = start.to_be_bytes().to_vec();
+    payload.extend_from_slice(&count.to_be_bytes());
+    Ok(Request {
+        uid,
+        frame: addressed(FC_READ_HOLDING, uid, &payload),
+        expect: Expect::Registers {
+            fc: FC_READ_HOLDING,
+            count,
+        },
+        label: format!("read holding 0x{start:04X}/{count}"),
+    })
+}
+
+pub fn write_vin_guard(uid: Uid, guard: &VinGuard) -> Result<Request, ProtocolError> {
+    guard.validate()?;
+    let (start, count) = VIN_GUARD_BLOCK;
+    let mut payload = start.to_be_bytes().to_vec();
+    payload.extend_from_slice(&count.to_be_bytes());
+    payload.push(10);
+    for r in guard.registers() {
+        payload.extend_from_slice(&r.to_be_bytes());
+    }
+    let mut echo = start.to_be_bytes().to_vec();
+    echo.extend_from_slice(&count.to_be_bytes());
+    Ok(Request {
+        uid,
+        frame: addressed(FC_WRITE_MULTIPLE, uid, &payload),
+        expect: Expect::Echo {
+            fc: FC_WRITE_MULTIPLE,
+            frame: addressed(FC_WRITE_MULTIPLE, uid, &echo),
+        },
+        label: "write VIN guard".into(),
+    })
 }
 
 /// 26 bytes: big-endian length followed by UTF-8, zero padded.
@@ -443,7 +562,7 @@ pub fn match_reply(uid: Uid, expect: &Expect, frame: &[u8]) -> Option<Matched> {
 }
 
 pub const STATE_NAMES: [&str; 4] = ["OFF", "ON", "TURNING_ON", "DISCHARGING"];
-pub const RESULT_NAMES: [&str; 7] = [
+pub const RESULT_NAMES: [&str; 8] = [
     "NONE",
     "RUNNING",
     "SUCCESS",
@@ -451,6 +570,7 @@ pub const RESULT_NAMES: [&str; 7] = [
     "MEASUREMENT_INVALID",
     "INTERNAL_ERROR",
     "OVERVOLTAGE",
+    "UNDERVOLTAGE",
 ];
 pub mod flags {
     pub const OUTPUT: u16 = 0x0001;
@@ -461,6 +581,10 @@ pub mod flags {
     pub const LOW_QUALIFIED: u16 = 0x0020;
     pub const DISCHARGE_TIMEOUT: u16 = 0x0040;
     pub const INTERNAL_ERROR: u16 = 0x0080;
+    pub const OVERVOLTAGE: u16 = 0x0100;
+    /// VIN guard holds the output off for undervoltage.
+    pub const UNDERVOLTAGE: u16 = 0x0200;
+    pub const VIN_GUARD: u16 = 0x0400;
 }
 
 fn name_of(table: &[&str], code: u16) -> String {
@@ -486,6 +610,10 @@ pub struct Status {
     pub low_qualified: bool,
     pub discharge_timeout: bool,
     pub internal_error: bool,
+    /// The VIN guard is enabled and owns the output (firmware with CAP_VIN_GUARD).
+    pub vin_guard_enabled: bool,
+    /// The VIN guard switched the output off for low VIN and refuses ON until it recovers.
+    pub undervoltage: bool,
     pub last_command: u16,
     pub result_code: u16,
     pub last_result: String,
@@ -510,6 +638,8 @@ impl Status {
             low_qualified: f & flags::LOW_QUALIFIED != 0,
             discharge_timeout: f & flags::DISCHARGE_TIMEOUT != 0,
             internal_error: f & flags::INTERNAL_ERROR != 0,
+            vin_guard_enabled: f & flags::VIN_GUARD != 0,
+            undervoltage: f & flags::UNDERVOLTAGE != 0,
             last_command: r[4],
             result_code: r[5],
             last_result: name_of(&RESULT_NAMES, r[5]),

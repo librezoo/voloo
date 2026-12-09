@@ -1,8 +1,8 @@
 //! Model Context Protocol server (JSON-RPC 2.0). Transport-independent: the background
 //! process serves it at `POST /mcp` (Streamable HTTP, JSON responses) and `voloo mcp`
-//! relays stdio lines to it. Five tools keep agents from guessing.
+//! relays stdio lines to it. Six tools keep agents from guessing.
 use crate::{
-    device::{ErrorKind, OpError},
+    device::{ErrorKind, OpError, VinGuardPatch},
     home,
     manager::{Job, Manager},
     observe::read_log,
@@ -19,7 +19,9 @@ the device and in the way the user asked. Results are confirmed by reading the d
 'completed' or 'already_satisfied' are success. If an action returns outcome 'unknown', read \
 voloo_get_status before any further action and never repeat the command blindly. OFF does not \
 mean the load is at 0 V; use action 'discharge' to confirm VOUT <= 1 V. Measurements that are \
-null are invalid, not zero. Each fault carries a suggestion: follow it and tell the user.";
+null are invalid, not zero. Each fault carries a suggestion: follow it and tell the user. \
+A device whose status shows vin_guard_enabled switches its own output by VIN (battery \
+protection): power commands there can be overridden; check voloo_vin_guard before switching.";
 
 fn tools() -> Value {
     let device = json!({"type": "string", "description": "UID (e.g. CD-AB-05-F3-69-BE-3B-5D) or unique nickname, as listed by voloo_list_devices."});
@@ -62,6 +64,20 @@ fn tools() -> Value {
                 "nickname": {"type": "string"}
             }, "required": ["device", "nickname"], "additionalProperties": false},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "voloo_vin_guard",
+            "title": "Read or set Voloo VIN guard",
+            "description": "Battery/undervoltage protection stored on the device. Without any setting fields it only reads the guard (supported=false on older firmware). With fields it changes only those, then verifies by reading back. While enabled the device owns its output: VIN continuously below off_below_mv for off_hold_ms turns the output OFF and refuses ON; VIN continuously at or above on_at_mv for on_hold_ms turns it ON by itself, also after a manual OFF. Enabling can therefore power the load without another command. Set on_at_mv above off_below_mv for hysteresis so a battery that recovers after the load is removed does not cycle. Hold times are 1000..60000 ms so ADC jitter cannot toggle the output. Disabling never changes the current output.",
+            "inputSchema": {"type": "object", "properties": {
+                "device": device,
+                "enabled": {"type": "boolean"},
+                "off_below_mv": {"type": "integer", "minimum": 1000, "maximum": 30000, "description": "Turn OFF when VIN stays below this (mV). 2S Li-ion: 6600."},
+                "on_at_mv": {"type": "integer", "minimum": 1000, "maximum": 30000, "description": "Turn ON when VIN stays at or above this (mV, >= off_below_mv)."},
+                "off_hold_ms": {"type": "integer", "minimum": 1000, "maximum": 60000, "description": "How long VIN must stay low before OFF."},
+                "on_hold_ms": {"type": "integer", "minimum": 1000, "maximum": 60000, "description": "How long VIN must stay high before automatic ON."}
+            }, "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         },
         {
             "name": "voloo_get_log",
@@ -166,7 +182,20 @@ fn bad(message: impl Into<String>) -> ToolError {
 
 async fn call_tool(m: &Arc<Manager>, name: &str, args: &Value) -> Result<Value, ToolError> {
     let device = args.get("device").and_then(Value::as_str);
-    let writes = matches!(name, "voloo_power" | "voloo_set_nickname");
+    let guard_patch = if name == "voloo_vin_guard" {
+        let mut fields = args.clone();
+        if let Some(map) = fields.as_object_mut() {
+            map.remove("device");
+        }
+        Some(
+            serde_json::from_value::<VinGuardPatch>(fields)
+                .map_err(|e| bad(format!("invalid VIN guard fields: {e}")))?,
+        )
+    } else {
+        None
+    };
+    let writes = matches!(name, "voloo_power" | "voloo_set_nickname")
+        || guard_patch.is_some_and(|p| !p.is_empty());
     if writes && m.config.mcp_read_only {
         return Err(ToolError::Op(OpError::new(
             ErrorKind::Busy,
@@ -184,6 +213,8 @@ async fn call_tool(m: &Arc<Manager>, name: &str, args: &Value) -> Result<Value, 
                         "power_state": d.status.as_ref().filter(|_| d.online).map(|s| s.power_state.clone()),
                         "vin_mv": d.status.as_ref().filter(|_| d.online).and_then(|s| s.vin_mv),
                         "vout_mv": d.status.as_ref().filter(|_| d.online).and_then(|s| s.vout_mv),
+                        "vin_guard_enabled": d.status.as_ref().filter(|_| d.online).map(|s| s.vin_guard_enabled),
+                        "undervoltage": d.status.as_ref().filter(|_| d.online).map(|s| s.undervoltage),
                         "observed_at": d.observed_at,
                         "faults": d.faults.iter().map(|f| json!({"code": f.code, "active": f.active, "message": f.message, "suggestion": f.suggestion})).collect::<Vec<_>>(),
                         "error": d.error.map(|e| e.message),
@@ -256,6 +287,16 @@ async fn call_tool(m: &Arc<Manager>, name: &str, args: &Value) -> Result<Value, 
             }
             Ok(m.call(device, Job::Nickname(nickname.into()), "mcp")
                 .await?)
+        }
+        "voloo_vin_guard" => {
+            let patch = guard_patch.unwrap_or_default();
+            if patch.is_empty() {
+                return Ok(m.call(device, Job::VinGuard, "mcp").await?);
+            }
+            if device.is_none() {
+                return Err(bad("device is required to change the VIN guard"));
+            }
+            Ok(m.call(device, Job::SetVinGuard(patch), "mcp").await?)
         }
         "voloo_get_log" => {
             let kind = args

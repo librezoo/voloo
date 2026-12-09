@@ -205,3 +205,79 @@ fn input_validation() {
         .collect();
     assert_eq!(decode_nickname(&regs).unwrap(), "电源🔌");
 }
+
+#[test]
+fn vin_guard_frames_validation_and_status_flags() {
+    let uid: Uid = "CD-AB-DA-6A-35-BE-DC-D4".parse().unwrap();
+    let guard = VinGuard {
+        enabled: true,
+        off_below_mv: 6600,
+        on_at_mv: 7000,
+        off_hold_ms: 5000,
+        on_hold_ms: 3000,
+    };
+    let req = write_vin_guard(uid, &guard).unwrap();
+    // F7 10 UID 0600 0005 0A then five big-endian registers, CRC little-endian.
+    assert_eq!(&req.frame[..2], &[0xF7, 0x10]);
+    assert_eq!(&req.frame[2..10], &uid.0);
+    assert_eq!(
+        &req.frame[10..25],
+        &[
+            0x06, 0x00, 0x00, 0x05, 0x0A, 0x00, 0x01, 0x19, 0xC8, 0x1B, 0x58, 0x13, 0x88, 0x0B,
+            0xB8
+        ]
+    );
+    assert_eq!(req.frame.len(), 27);
+    let crc = crc16(&req.frame[..25]).to_le_bytes();
+    assert_eq!(&req.frame[25..], &crc);
+    let read = read_holding(uid, 0x0600, 5).unwrap();
+    assert_eq!(
+        &read.frame[..14],
+        &[
+            0xF7, 0x03, 0xCD, 0xAB, 0xDA, 0x6A, 0x35, 0xBE, 0xDC, 0xD4, 0x06, 0x00, 0x00, 0x05
+        ]
+    );
+    assert!(read_holding(uid, 0x0601, 5).is_err());
+    assert_eq!(VinGuard::decode(&guard.registers()).unwrap(), guard);
+    assert!(VinGuard::decode(&[2, 6600, 6600, 5000, 3000]).is_err());
+
+    for bad in [
+        VinGuard {
+            off_hold_ms: 999,
+            ..guard
+        },
+        VinGuard {
+            on_hold_ms: 60001,
+            ..guard
+        },
+        VinGuard {
+            on_at_mv: 6599,
+            ..guard
+        },
+        VinGuard {
+            off_below_mv: 999,
+            ..guard
+        },
+        VinGuard {
+            on_at_mv: 30001,
+            ..guard
+        },
+    ] {
+        assert!(write_vin_guard(uid, &bad).is_err(), "{bad:?}");
+    }
+    assert!(
+        VinGuard {
+            off_hold_ms: 1000,
+            on_hold_ms: 60000,
+            off_below_mv: 1000,
+            on_at_mv: 30000,
+            ..guard
+        }
+        .validate()
+        .is_ok()
+    );
+
+    let s = Status::decode(&[0, 0x0608, 6500, 0, 1, 7]).unwrap();
+    assert!(s.undervoltage && s.vin_guard_enabled && s.vin_valid);
+    assert_eq!(s.last_result, "UNDERVOLTAGE");
+}

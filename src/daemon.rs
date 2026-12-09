@@ -3,7 +3,7 @@
 //! `idle_exit` without requests or open event streams. Exiting never changes outputs.
 use crate::{
     config::Config,
-    device::{ErrorKind, OpError},
+    device::{ErrorKind, OpError, VinGuardPatch},
     firmware, home,
     manager::{Job, Manager},
     mcp,
@@ -246,6 +246,10 @@ fn router(app: App) -> Router {
         .route("/v1/devices/{id}/power", post(device_power))
         .route("/v1/devices/{id}/cycle", post(device_cycle))
         .route("/v1/devices/{id}/nickname", put(device_nickname))
+        .route(
+            "/v1/devices/{id}/vin-guard",
+            get(device_vin_guard).put(device_set_vin_guard),
+        )
         .route(
             "/v1/devices/{id}/firmware",
             get(device_firmware).post(device_firmware_update),
@@ -527,6 +531,30 @@ async fn device_nickname(
     ))
 }
 
+async fn device_vin_guard(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> ApiResult {
+    Ok(Json(
+        app.manager
+            .call(target(&id), Job::VinGuard, source(&h))
+            .await?,
+    ))
+}
+async fn device_set_vin_guard(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    Json(patch): Json<VinGuardPatch>,
+) -> ApiResult {
+    Ok(Json(
+        app.manager
+            .call(target(&id), Job::SetVinGuard(patch), source(&h))
+            .await?,
+    ))
+}
+
 #[derive(Deserialize)]
 struct LogQuery {
     device: Option<String>,
@@ -693,6 +721,17 @@ pub fn openapi_spec() -> Value {
             "/v1/devices/{id}/nickname": {"put": {"summary": "Set the persistent nickname (output must be OFF)", "parameters": [id],
                 "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["nickname"], "properties": {"nickname": {"type": "string", "maxLength": 24}}}}}},
                 "responses": ok("Verified nickname")}},
+            "/v1/devices/{id}/vin-guard": {
+                "get": {"summary": "Read the persistent VIN guard (supported=false on older firmware)", "parameters": [id], "responses": ok("VIN guard")},
+                "put": {"summary": "Change the VIN guard and verify it. While enabled the device owns the output: VIN below off_below_mv for off_hold_ms turns it off, VIN at or above on_at_mv for on_hold_ms turns it on by itself (also after a manual OFF). Omitted fields keep their stored value.", "parameters": [id],
+                    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "minProperties": 1, "additionalProperties": false, "properties": {
+                        "enabled": {"type": "boolean"},
+                        "off_below_mv": {"type": "integer", "minimum": 1000, "maximum": 30000},
+                        "on_at_mv": {"type": "integer", "minimum": 1000, "maximum": 30000, "description": "Must be >= off_below_mv; a higher value adds hysteresis"},
+                        "off_hold_ms": {"type": "integer", "minimum": 1000, "maximum": 60000},
+                        "on_hold_ms": {"type": "integer", "minimum": 1000, "maximum": 60000}}}}}},
+                    "responses": ok("Verified VIN guard with fresh status")}
+            },
             "/v1/devices/{id}/firmware": {
                 "get": {"summary": "Read USB firmware support and A/B boot state", "parameters": [id], "responses": ok("Firmware support and boot state")},
                 "post": {"summary": "Upload firmware, reconnect, verify and confirm the trial", "parameters": [id], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "maxItems": 524288, "items": {"type": "integer", "minimum": 0, "maximum": 255}}}}}}}, "responses": ok("Verified firmware result; a failed trial reports verified rollback")}

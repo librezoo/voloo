@@ -7,7 +7,7 @@ use crate::{
     protocol::{
         self, ADC_BLOCK, AdcDiagnostics, CAP_NICKNAME, COMM_BLOCK, CommDiagnostics, Command,
         DeviceException, FAST_BLOCK, FastDiagnostics, IDENTITY_BLOCK, Identity, Matched,
-        NICKNAME_BLOCK, Request, STATUS_BLOCK, Status, Uid, flags,
+        NICKNAME_BLOCK, Request, STATUS_BLOCK, Status, Uid, VIN_GUARD_BLOCK, VinGuard, flags,
     },
 };
 use serde::Serialize;
@@ -169,6 +169,53 @@ pub struct NicknameResult {
     pub nickname: String,
     pub acknowledged: bool,
     pub verified: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VinGuardReport {
+    pub trace_id: String,
+    pub uid: Uid,
+    pub observed_at: String,
+    /// False on firmware without the VIN guard (capability bit 13).
+    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vin_guard: Option<VinGuard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acknowledged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+}
+
+/// Fields to change; omitted ones keep the stored value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VinGuardPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_below_mv: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_at_mv: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_hold_ms: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_hold_ms: Option<u16>,
+}
+impl VinGuardPatch {
+    pub fn is_empty(&self) -> bool {
+        *self == VinGuardPatch::default()
+    }
+    pub fn apply(&self, base: VinGuard) -> VinGuard {
+        VinGuard {
+            enabled: self.enabled.unwrap_or(base.enabled),
+            off_below_mv: self.off_below_mv.unwrap_or(base.off_below_mv),
+            on_at_mv: self.on_at_mv.unwrap_or(base.on_at_mv),
+            off_hold_ms: self.off_hold_ms.unwrap_or(base.off_hold_ms),
+            on_hold_ms: self.on_hold_ms.unwrap_or(base.on_hold_ms),
+        }
+    }
 }
 
 pub struct Budgets {
@@ -489,6 +536,124 @@ impl Device {
         let r = self.read_block(trace_id, NICKNAME_BLOCK)?;
         protocol::decode_nickname(&r)
             .map_err(|e| OpError::new(ErrorKind::LinkError, e.to_string()).at(trace_id, self.uid))
+    }
+
+    /// Reads the guard block; `None` when the firmware has no VIN guard.
+    fn read_vin_guard(&mut self, trace_id: &str) -> Result<Option<VinGuard>, OpError> {
+        let (start, count) = VIN_GUARD_BLOCK;
+        let req = protocol::read_holding(self.uid, start, count).expect("valid fixed block");
+        match self.exchange_probe(trace_id, &req, None, true) {
+            Ok(Matched::Registers(r)) => VinGuard::decode(&r)
+                .map(Some)
+                .map_err(|e| OpError::new(ErrorKind::LinkError, e.to_string())),
+            Ok(Matched::Exception(e)) if e.code == 2 => Ok(None),
+            Ok(Matched::Exception(e)) => Err(exception_error(e)),
+            Ok(Matched::Echo | Matched::Firmware(_)) => {
+                unreachable!("reads never match other reply types")
+            }
+            Err(e) => Err(link_error(e)),
+        }
+        .map_err(|e| e.at(trace_id, self.uid))
+    }
+
+    pub fn vin_guard(&mut self) -> Result<VinGuardReport, OpError> {
+        let trace_id = new_trace_id();
+        let guard = self.read_vin_guard(&trace_id)?;
+        Ok(VinGuardReport {
+            trace_id,
+            uid: self.uid,
+            observed_at: now(),
+            supported: guard.is_some(),
+            vin_guard: guard,
+            acknowledged: None,
+            verified: None,
+            status: None,
+        })
+    }
+
+    /// Stores the guard and verifies it by reading back. Enabling it lets the device switch
+    /// its output on by itself once VIN has stayed at or above `on_at_mv` for `on_hold_ms`.
+    pub fn set_vin_guard(&mut self, patch: VinGuardPatch) -> Result<VinGuardReport, OpError> {
+        if patch.is_empty() {
+            return Err(OpError::new(
+                ErrorKind::InvalidArgument,
+                "Give at least one VIN guard field to change",
+            ));
+        }
+        let trace_id = new_trace_id();
+        let mut before = None;
+        let mut requested = None;
+        let result = (|| {
+            let Some(current) = self.read_vin_guard(&trace_id)? else {
+                return Err(OpError::new(
+                    ErrorKind::InvalidArgument,
+                    "This firmware has no VIN guard; update the firmware first",
+                )
+                .at(&trace_id, self.uid));
+            };
+            let guard = patch.apply(current);
+            requested = Some(guard);
+            let req = protocol::write_vin_guard(self.uid, &guard).map_err(|e| {
+                OpError::new(ErrorKind::InvalidArgument, e.to_string())
+                    .at(&trace_id, self.uid)
+                    .details(json!({"current": current, "requested": guard}))
+            })?;
+            let status = self.read_status(&trace_id)?;
+            before = Some(status.clone());
+            if status.status_flags & (flags::DISCHARGE | flags::BUSY) != 0 {
+                return Err(OpError::new(
+                    ErrorKind::Busy,
+                    "VIN guard changes wait until no switching or discharge is in progress",
+                )
+                .at(&trace_id, self.uid));
+            }
+            let acknowledged =
+                match self.exchange(&trace_id, &req, Some(self.budgets.nickname_reply)) {
+                    Ok(Matched::Echo) => true,
+                    Ok(Matched::Exception(e)) => {
+                        return Err(exception_error(e).at(&trace_id, self.uid));
+                    }
+                    Ok(Matched::Registers(_) | Matched::Firmware(_)) => unreachable!(),
+                    Err(LinkError::Timeout(_)) => false,
+                    Err(e) => return Err(link_error(e).at(&trace_id, self.uid)),
+                };
+            let actual = self.read_vin_guard(&trace_id)?;
+            if actual != Some(guard) {
+                let code = if acknowledged {
+                    ErrorKind::DeviceFailed
+                } else {
+                    ErrorKind::Unknown
+                };
+                return Err(
+                    OpError::new(code, "VIN guard readback does not match the request")
+                        .at(&trace_id, self.uid)
+                        .details(json!({"requested": guard, "actual": actual, "acknowledged": acknowledged})),
+                );
+            }
+            let status = self.read_status(&trace_id)?;
+            Ok(VinGuardReport {
+                trace_id: trace_id.clone(),
+                uid: self.uid,
+                observed_at: now(),
+                supported: true,
+                vin_guard: actual,
+                acknowledged: Some(acknowledged),
+                verified: Some(true),
+                status: Some(status),
+            })
+        })();
+        let journal = result
+            .as_ref()
+            .map(|r| json!({"outcome": "completed", "vin_guard": r.vin_guard, "status": r.status}))
+            .map_err(Clone::clone);
+        self.journal(
+            &trace_id,
+            "vin_guard",
+            json!({"change": patch, "vin_guard": requested}),
+            before.as_ref(),
+            &journal,
+        );
+        result
     }
 
     pub fn diagnostics(&mut self, kind: &str) -> Result<DiagnosticsReport, OpError> {

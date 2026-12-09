@@ -3,7 +3,7 @@
 //! hot-plug; every change is broadcast as an event (for SSE, the web page and MCP).
 use crate::{
     config::Config,
-    device::{Device, Diagnostics, ErrorKind, OpError},
+    device::{Device, Diagnostics, ErrorKind, OpError, VinGuardPatch},
     discover, firmware, home,
     link::LinkStats,
     observe::{Fault, FaultCode, Recorder, new_trace_id, now},
@@ -31,6 +31,8 @@ pub enum Job {
     Power(Command),
     Cycle { off_ms: u64, discharge: bool },
     Nickname(String),
+    VinGuard,
+    SetVinGuard(VinGuardPatch),
     Firmware(firmware::Image),
     FirmwareOnline,
     FirmwareRollback,
@@ -43,6 +45,7 @@ impl Job {
             Job::Power(_)
                 | Job::Cycle { .. }
                 | Job::Nickname(_)
+                | Job::SetVinGuard(_)
                 | Job::Firmware(_)
                 | Job::FirmwareOnline
                 | Job::FirmwareRollback
@@ -62,6 +65,8 @@ impl Job {
             Job::Power(c) => c.name().into(),
             Job::Cycle { .. } => "cycle".into(),
             Job::Nickname(_) => "nickname".into(),
+            Job::VinGuard => "vin_guard_read".into(),
+            Job::SetVinGuard(_) => "vin_guard".into(),
             Job::Firmware(_) | Job::FirmwareOnline => "firmware_update".into(),
             Job::FirmwareRollback => "firmware_rollback".into(),
             Job::FirmwareStatus => "firmware_status".into(),
@@ -878,6 +883,8 @@ impl Worker {
             Job::Power(c) => device.set_power(c).map(|r| json!(r)),
             Job::Cycle { off_ms, discharge } => device.cycle(off_ms, discharge).map(|r| json!(r)),
             Job::Nickname(name) => device.set_nickname(&name).map(|r| json!(r)),
+            Job::VinGuard => device.vin_guard().map(|r| json!(r)),
+            Job::SetVinGuard(patch) => device.set_vin_guard(patch).map(|r| json!(r)),
             Job::FirmwareStatus => firmware::status(device),
             job @ (Job::Firmware(_) | Job::FirmwareOnline | Job::FirmwareRollback) => {
                 let online = matches!(job, Job::FirmwareOnline);

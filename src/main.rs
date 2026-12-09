@@ -15,7 +15,7 @@ use voloo::{
     client::{Client, SendError},
     config::Config,
     daemon,
-    device::{Device, Diagnostics, ErrorKind, OpError},
+    device::{Device, Diagnostics, ErrorKind, OpError, VinGuardPatch},
     discover, home,
     observe::{Level, Limits, Recorder, new_trace_id, read_log, rfc3339},
     protocol::{Command, Uid},
@@ -114,6 +114,35 @@ enum Cmd {
         #[arg(add = ArgValueCandidates::new(completion::devices))]
         device: String,
         nickname: String,
+    },
+    /// Battery / undervoltage protection stored on the device (VIN guard). Without options
+    /// it only reads the setting. While enabled the device switches its own output: VIN
+    /// below --off-below for --off-hold turns it off, VIN at or above --on-at for --on-hold
+    /// turns it on again by itself (also after `voloo off`).
+    ///
+    /// Example (2S Li-ion): voloo guard DEVICE --enable --off-below 6.6 --on-at 7.0
+    #[command(visible_alias = "vin-guard")]
+    Guard {
+        #[arg(add = ArgValueCandidates::new(completion::devices))]
+        device: Option<String>,
+        /// Turn the guard on (the output may switch on by itself once VIN is high enough).
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Turn the guard off; the output keeps its current state.
+        #[arg(long)]
+        disable: bool,
+        /// Switch OFF when VIN stays below this many volts (1.0..30.0).
+        #[arg(long, value_name = "VOLTS", value_parser = parse_volts)]
+        off_below: Option<u16>,
+        /// Switch ON when VIN stays at or above this many volts (>= --off-below).
+        #[arg(long, value_name = "VOLTS", value_parser = parse_volts)]
+        on_at: Option<u16>,
+        /// Seconds VIN must stay low before OFF (1..60; filters load sag and ADC jitter).
+        #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+        off_hold: Option<u16>,
+        /// Seconds VIN must stay high before automatic ON (1..60).
+        #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+        on_hold: Option<u16>,
     },
     /// Faults from the event log: active conditions and events of the last 24 h by default.
     Faults {
@@ -578,6 +607,7 @@ enum Op {
     Power(Command),
     Cycle(u64, bool),
     Name(String),
+    Guard(VinGuardPatch),
 }
 fn device_op(ctx: &Ctx, target: Option<&str>, op: Op) -> Result<Value, OpError> {
     match &ctx.backend {
@@ -607,6 +637,8 @@ fn device_op(ctx: &Ctx, target: Option<&str>, op: Op) -> Result<Value, OpError> 
                 Op::Power(c) => d.set_power(c).map(|r| json!(r)),
                 Op::Cycle(ms, dis) => d.cycle(ms, dis).map(|r| json!(r)),
                 Op::Name(n) => d.set_nickname(&n).map(|r| json!(r)),
+                Op::Guard(p) if p.is_empty() => d.vin_guard().map(|r| json!(r)),
+                Op::Guard(p) => d.set_vin_guard(p).map(|r| json!(r)),
             };
             v.map_err(|e| attach(&d, e))
         }
@@ -636,6 +668,14 @@ fn device_op(ctx: &Ctx, target: Option<&str>, op: Op) -> Result<Value, OpError> 
                     &format!("/v1/devices/{id}/nickname"),
                     Some(&json!({"nickname": n})),
                 ),
+                Op::Guard(p) if p.is_empty() => {
+                    c.call("GET", &format!("/v1/devices/{id}/vin-guard"), None)
+                }
+                Op::Guard(p) => c.call(
+                    "PUT",
+                    &format!("/v1/devices/{id}/vin-guard"),
+                    Some(&json!(p)),
+                ),
             }
         }
     }
@@ -651,6 +691,65 @@ fn check_restart(device: &mut Device) {
     }
 }
 
+/// Volts with up to three decimals, e.g. "6.6" -> 6600 mV.
+fn parse_volts(text: &str) -> Result<u16, String> {
+    let v: f64 = text
+        .trim()
+        .trim_end_matches(['V', 'v'])
+        .parse()
+        .map_err(|_| format!("{text:?} is not a voltage in volts, e.g. 6.6"))?;
+    let mv = (v * 1000.0).round();
+    if !(1000.0..=30000.0).contains(&mv) {
+        return Err("voltage must be 1.0..30.0 V".into());
+    }
+    Ok(mv as u16)
+}
+/// Seconds with up to three decimals, e.g. "2.5" -> 2500 ms.
+fn parse_seconds(text: &str) -> Result<u16, String> {
+    let v: f64 = text
+        .trim()
+        .trim_end_matches('s')
+        .parse()
+        .map_err(|_| format!("{text:?} is not a time in seconds, e.g. 5"))?;
+    let ms = (v * 1000.0).round();
+    if !(1000.0..=60000.0).contains(&ms) {
+        return Err("hold time must be 1..60 s (shorter holds would toggle on ADC jitter)".into());
+    }
+    Ok(ms as u16)
+}
+fn guard_text(r: &Value) -> String {
+    let uid = r["uid"].as_str().unwrap_or("");
+    if r["supported"] != true {
+        return format!("{uid}  VIN guard: not supported by this firmware");
+    }
+    let g = &r["vin_guard"];
+    let num = |k: &str| g[k].as_f64().unwrap_or(0.0) / 1000.0;
+    let mut text = format!(
+        "{uid}  VIN guard: {}\n  off when VIN < {:.3} V for {} s\n  on  when VIN >= {:.3} V for {} s",
+        if g["enabled"] == true {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        num("off_below_mv"),
+        num("off_hold_ms"),
+        num("on_at_mv"),
+        num("on_hold_ms"),
+    );
+    if r["verified"] == true {
+        text.push_str("\n  stored on the device (verified)");
+    }
+    if r["status"].is_object() {
+        text.push_str(&format!("\n  now: {}", describe(&r["status"])));
+    }
+    if g["enabled"] == true {
+        text.push_str(
+            "\n  The device switches its output by VIN; `voloo on`/`voloo off` can be overridden.",
+        );
+    }
+    text
+}
+
 fn volts(mv: &Value) -> String {
     mv.as_u64()
         .map_or("invalid".into(), |v| format!("{:.3} V", v as f64 / 1000.0))
@@ -659,6 +758,11 @@ fn describe(s: &Value) -> String {
     let mut state = s["power_state"].as_str().unwrap_or("?").to_string();
     if s["busy"] == true {
         state.push_str(" (busy)");
+    }
+    if s["undervoltage"] == true {
+        state.push_str(" (VIN low)");
+    } else if s["vin_guard_enabled"] == true {
+        state.push_str(" (guard)");
     }
     format!(
         "{state:<12} VIN {:<10} VOUT {:<10} last: {}",
@@ -932,6 +1036,37 @@ fn run(ctx: &Ctx, cmd: Cmd) -> Result<u8, OpError> {
                     r["nickname"].as_str().unwrap_or("")
                 )
             });
+        }
+        Cmd::Guard {
+            device,
+            enable,
+            disable,
+            off_below,
+            on_at,
+            off_hold,
+            on_hold,
+        } => {
+            let patch = VinGuardPatch {
+                enabled: if enable {
+                    Some(true)
+                } else if disable {
+                    Some(false)
+                } else {
+                    None
+                },
+                off_below_mv: off_below,
+                on_at_mv: on_at,
+                off_hold_ms: off_hold,
+                on_hold_ms: on_hold,
+            };
+            if !patch.is_empty() && device.is_none() {
+                return Err(OpError::new(
+                    ErrorKind::InvalidArgument,
+                    "Name the device (UID or nickname) to change its VIN guard",
+                ));
+            }
+            let r = device_op(ctx, device.as_deref(), Op::Guard(patch))?;
+            emit(ctx, &r, || guard_text(&r));
         }
         Cmd::Faults { device, all, limit } => faults(ctx, device, all, limit)?,
         Cmd::Log { kind, uid, limit } => {

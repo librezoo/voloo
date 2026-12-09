@@ -504,6 +504,7 @@ fn mcp_over_stdio() {
             "voloo_get_status",
             "voloo_power",
             "voloo_set_nickname",
+            "voloo_vin_guard",
             "voloo_get_log"
         ]
     );
