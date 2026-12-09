@@ -7,6 +7,8 @@ evidence are in [docs/releases](docs/releases/).
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-09
+
 ### Added
 
 - VIN guard (battery / undervoltage protection) on firmware with capability bit 13:
@@ -16,6 +18,7 @@ evidence are in [docs/releases](docs/releases/).
   while it is enabled, switches its output by VIN on its own. Hold times are
   1–60 s so measurement jitter cannot toggle the output. Status reports
   `vin_guard_enabled` and `undervoltage`; result code 7 reads `UNDERVOLTAGE`.
+- `voloo firmware update` offers X035 firmware 3.4, which adds the VIN guard.
 
 ## 0.8.1 - 2026-11-26
 
