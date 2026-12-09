@@ -4,6 +4,20 @@
   "channel": "stable",
   "firmware": [
     {
+      "version": "3.4",
+      "code": 772,
+      "released": "2026-12-09",
+      "sha256": "41676a427934ac4aea5880848aed547388c8bf8ef76f958725b04218e5b8b502",
+      "size": 197967,
+      "hardware": [
+        "0.2"
+      ],
+      "min_host": "0.7.4",
+      "urls": [
+        "https://github.com/librezoo/voloo/releases/download/v0.9.0/voloo-switch-x035.voloofw"
+      ]
+    },
+    {
       "version": "3.3",
       "code": 771,
       "released": "2026-11-17",
@@ -19,6 +33,6 @@
     }
   ],
   "host": {
-    "latest": "0.8.1"
+    "latest": "0.9.0"
   }
 }
