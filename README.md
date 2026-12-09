@@ -114,7 +114,7 @@ Any MCP client that runs a stdio server uses the same command:
 | Cursor, Windsurf, Cline, VS Code, Gemini CLI, … | `{"command": "voloo", "args": ["mcp"]}` |
 
 Tools: `voloo_list_devices`, `voloo_get_status`, `voloo_power` (on, off, discharge,
-cycle), `voloo_set_nickname`, `voloo_get_log`. Set `[mcp] read_only = true` in the
+cycle), `voloo_set_nickname`, `voloo_vin_guard` (battery protection), `voloo_get_log`. Set `[mcp] read_only = true` in the
 [configuration](docs/reference.md#configuration) to let agents read but not switch.
 Tested clients are listed in [MCP client compatibility](docs/mcp-client-compatibility.md).
 

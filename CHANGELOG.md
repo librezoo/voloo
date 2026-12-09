@@ -7,6 +7,16 @@ evidence are in [docs/releases](docs/releases/).
 
 ## Unreleased
 
+### Added
+
+- VIN guard (battery / undervoltage protection) on firmware with capability bit 13:
+  `voloo guard DEV --enable --off-below 6.6 --on-at 7.0 --off-hold 5 --on-hold 3`,
+  `GET`/`PUT /v1/devices/{id}/vin-guard`, the MCP tool `voloo_vin_guard` and a
+  "Battery protection" panel in the dashboard. The device stores the setting and,
+  while it is enabled, switches its output by VIN on its own. Hold times are
+  1–60 s so measurement jitter cannot toggle the output. Status reports
+  `vin_guard_enabled` and `undervoltage`; result code 7 reads `UNDERVOLTAGE`.
+
 ## 0.8.1 - 2026-11-26
 
 ### Added

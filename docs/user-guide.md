@@ -171,6 +171,18 @@ voloo name 5E-11-D0-00-00-00-00-01 bench-a
 
 昵称会保存在设备中，重新插拔后仍可使用。后文的 `bench-a` 都指你已经确认并命名的那台设备；也可以直接使用它的完整 UID。
 
+### 电池低压保护
+
+固件支持时（能力位 13），可以让设备按 VIN 电压自动通断，用来保护电池。例如 2S 锂电池：
+
+```sh
+voloo guard bench-a --enable --off-below 6.6 --on-at 7.0 --off-hold 5 --on-hold 3
+voloo guard bench-a            # 只读取当前设置
+voloo guard bench-a --disable  # 关闭保护，输出保持当前状态
+```
+
+开启后由设备自己控制输出：VIN 持续低于 `--off-below` 达 `--off-hold` 秒就断开，并拒绝手动接通；VIN 持续不低于 `--on-at` 达 `--on-hold` 秒就自动接通，手动 `voloo off` 之后也一样。持续时间限定为 1–60 秒，避免测量抖动导致频繁开关。`--on-at` 设得比 `--off-below` 高一些，可以避免电池卸载后电压回弹引起反复通断。设置保存在设备里，重启后依然有效；网页仪表盘的“电池低压保护”中也能修改。
+
 ## 4 用网页仪表盘控制
 
 ```sh
@@ -335,6 +347,7 @@ Agent 可以使用以下工具：
 | `voloo_get_status` | 读取状态 |
 | `voloo_power` | 开启、关断、泄放或断电重启 |
 | `voloo_set_nickname` | 设置设备昵称 |
+| `voloo_vin_guard` | 读取或设置电池低压保护 |
 | `voloo_get_log` | 查看操作与故障记录 |
 
 如果只希望 Agent 查看设备，不允许它切换供电或改名，可在 voloo 的 `~/.voloo/config.toml` 中合并以下设置：

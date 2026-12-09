@@ -29,6 +29,7 @@ always need it.
 | `voloo cycle DEV [--off-ms 1000] [--no-discharge]` | Discharge (or OFF), wait, ON; stops at the first failure |
 | `voloo firmware status DEV` / `firmware update DEV [FILE]` / `firmware rollback DEV` | Managed USB firmware maintenance and A/B rollback; [details and first-install limits](firmware-updates.md) |
 | `voloo name DEV NICKNAME` | Persistent nickname (≤ 24 UTF-8 bytes); output must be fully OFF |
+| `voloo guard [DEV] [--enable\|--disable] [--off-below V] [--on-at V] [--off-hold S] [--on-hold S]` | Read or change the VIN guard (battery protection, firmware with capability bit 13). While enabled the device turns the output OFF after VIN stays below `--off-below` for `--off-hold`, and ON by itself after VIN stays at or above `--on-at` for `--on-hold`, also after `voloo off`. Holds are 1–60 s; `--on-at` ≥ `--off-below` (a higher value adds hysteresis). Omitted options keep the stored value |
 | `voloo faults [DEV] [--all]` | Faults with the suggested next step |
 | `voloo log --kind operations\|faults\|trace` / `voloo trace ID` | Logs and serial transactions |
 | `voloo ui` | Web dashboard: all devices live, switch, rename, lock, activity and faults |

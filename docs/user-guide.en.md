@@ -82,6 +82,7 @@ voloo off 5E-11-D0-00-00-00-00-01   # …or by UID
 voloo discharge bench-a          # off, then drain the load to ≤ 1 V
 voloo cycle bench-a --off-ms 2000   # discharge, wait 2 s, on
 voloo name 5E-11-D0-00-00-00-00-01 bench-a   # nickname (output must be off)
+voloo guard bench-a --enable --off-below 6.6 --on-at 7.0   # battery protection (2S Li-ion)
 voloo ui                         # dashboard in your browser
 ```
 
@@ -128,8 +129,9 @@ voloo provides a local stdio MCP server, started with `voloo mcp`. The entries b
 
 Without a global install, clients that support executable arguments can use `command: "npx"` with `args: ["-y", "@librezoo/voloo", "mcp"]`. Configuration paths and executable lookup depend on the client and operating system.
 
-The agent gets five tools: `voloo_list_devices`, `voloo_get_status`, `voloo_power`
-(`on`, `off`, `discharge`, `cycle`), `voloo_set_nickname` and `voloo_get_log`. To give
+The agent gets six tools: `voloo_list_devices`, `voloo_get_status`, `voloo_power`
+(`on`, `off`, `discharge`, `cycle`), `voloo_set_nickname`, `voloo_vin_guard` (battery
+protection) and `voloo_get_log`. To give
 agents read-only access, add this to `~/.voloo/config.toml`:
 
 ```toml
