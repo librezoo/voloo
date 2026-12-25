@@ -1040,6 +1040,59 @@ fn vanished_port_records_unplug_and_recovers() {
 }
 
 #[test]
+fn port_without_permission_is_not_reported_as_unplugged() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root may open every port
+    }
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let sim = Sim::new(SimConfig::default());
+    let home = tempfile::tempdir().unwrap();
+    let rig = Rig {
+        _serial: serial,
+        env: vec![
+            ("VOLOO_HOME".into(), home.path().display().to_string()),
+            ("VOLOO_PORTS".into(), format!("{}={UID_A}", sim.path)),
+            ("VOLOO_IDLE_EXIT_S".into(), "600".into()),
+            ("VOLOO_SCAN_USB".into(), "0".into()),
+        ],
+        home,
+        sims: vec![sim],
+    };
+    let chmod = |mode| {
+        std::fs::set_permissions(&rig.sims[0].path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    chmod(0o000);
+    let (code, v) = rig.run(&["status"]);
+    assert_ne!(code, 0, "{v}");
+    let text = v.to_string();
+    assert!(text.contains("no permission to open serial port"), "{v}");
+    assert!(!text.contains("USB data cable"), "{v}");
+    let denied = |v: &Value| {
+        v[0]["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "LINK_PERMISSION" && f["active"] == true)
+    };
+    let (_, v) = rig.run(&["ls"]);
+    assert!(denied(&v), "{v}");
+
+    // Access granted: the device comes back by itself and the fault clears.
+    chmod(0o600);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, v) = rig.run(&["ls"]);
+        if v[0]["online"] == true {
+            assert!(!denied(&v), "{v}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "still offline: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
 fn idle_background_process_exits_without_touching_outputs() {
     let rig = Rig::new("", 2);
     rig.ready();

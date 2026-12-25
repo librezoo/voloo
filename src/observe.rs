@@ -89,6 +89,7 @@ pub enum FaultCode {
     LinkCrcError,
     LinkLateFrame,
     LinkPortBusy,
+    LinkPermission,
     LinkUnplugged,
     LinkNoResponse,
     LinkIdentityMismatch,
@@ -97,7 +98,7 @@ pub enum FaultCode {
     HostLogWriteFailed,
 }
 impl FaultCode {
-    pub const ALL: [FaultCode; 18] = [
+    pub const ALL: [FaultCode; 19] = [
         Self::DevDischargeTimeout,
         Self::DevMeasurementInvalid,
         Self::DevInternalError,
@@ -110,6 +111,7 @@ impl FaultCode {
         Self::LinkCrcError,
         Self::LinkLateFrame,
         Self::LinkPortBusy,
+        Self::LinkPermission,
         Self::LinkUnplugged,
         Self::LinkNoResponse,
         Self::LinkIdentityMismatch,
@@ -134,6 +136,7 @@ impl FaultCode {
             Self::LinkCrcError => "LINK_CRC_ERROR",
             Self::LinkLateFrame => "LINK_LATE_FRAME",
             Self::LinkPortBusy => "LINK_PORT_BUSY",
+            Self::LinkPermission => "LINK_PERMISSION",
             Self::LinkUnplugged => "LINK_UNPLUGGED",
             Self::LinkNoResponse => "LINK_NO_RESPONSE",
             Self::LinkIdentityMismatch => "LINK_IDENTITY_MISMATCH",
@@ -161,6 +164,7 @@ impl FaultCode {
             | Self::LinkNoResponse
             | Self::LinkIdentityMismatch
             | Self::LinkPortBusy
+            | Self::LinkPermission
             | Self::LinkIo
             | Self::HostLogWriteFailed => Severity::Error,
             Self::DevResetDetected => Severity::Info,
@@ -180,6 +184,7 @@ impl FaultCode {
                 | Self::LinkUnplugged
                 | Self::LinkNoResponse
                 | Self::LinkPortBusy
+                | Self::LinkPermission
                 | Self::HostLogWriteFailed
         )
     }
@@ -221,6 +226,9 @@ impl FaultCode {
             }
             Self::LinkPortBusy => {
                 "The serial port is in use by another program (for example a browser Web Serial page). Close it and retry."
+            }
+            Self::LinkPermission => {
+                "Your user may not open the serial port. Run `voloo doctor` for the command that grants access; replugging does not help."
             }
             Self::LinkUnplugged => {
                 "The USB connection was lost. The output keeps its last state; reconnect and read status before acting."

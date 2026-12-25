@@ -365,6 +365,14 @@ impl Device {
                     Value::Null,
                 );
             }
+            Err(e @ LinkError::Permission { .. }) => {
+                self.raise(
+                    FaultCode::LinkPermission,
+                    e.to_string(),
+                    trace_id,
+                    Value::Null,
+                );
+            }
             Err(e @ LinkError::Io(_)) => {
                 self.raise(FaultCode::LinkIo, e.to_string(), trace_id, Value::Null);
             }
@@ -386,6 +394,7 @@ impl Device {
                 // The device answered: link conditions from earlier attempts are over.
                 self.recorder.clear(FaultCode::LinkUnplugged, &self.key());
                 self.recorder.clear(FaultCode::LinkPortBusy, &self.key());
+                self.recorder.clear(FaultCode::LinkPermission, &self.key());
                 self.recorder.clear(FaultCode::LinkNoResponse, &self.key());
             }
         }

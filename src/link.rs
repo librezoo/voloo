@@ -193,8 +193,49 @@ pub enum LinkError {
     Busy(String),
     #[error("serial port {0} not found or disconnected")]
     Gone(String),
+    #[error("no permission to open serial port {path}. {fix}", fix = permission_fix(path))]
+    Permission { path: String },
     #[error("serial I/O error: {0}")]
     Io(String),
+}
+
+/// How the current user gets access to `path`. The serial group differs between
+/// distributions (dialout, uucp, ...), so it is read from the device node itself.
+pub fn permission_fix(path: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(group) = serial_group(path) {
+        return format!(
+            "Run `sudo usermod -aG {group} $USER` and `voloo daemon stop`, then log out and log in again"
+        );
+    }
+    format!("Give your user read and write access to {path}, then run `voloo daemon stop`")
+}
+
+/// Group that may read and write the node; never suggests joining root's own group.
+#[cfg(target_os = "linux")]
+fn serial_group(path: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.gid() == 0 || meta.mode() & 0o060 != 0o060 {
+        return None;
+    }
+    let mut group: libc::group = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getgrgid_r(
+            meta.gid(),
+            &mut group,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(group.gr_name) };
+    name.to_str().ok().map(str::to_string)
 }
 impl LinkError {
     fn from_open(path: &str, e: serialport::Error) -> Self {
@@ -206,9 +247,9 @@ impl LinkError {
                 LinkError::Busy(path.into())
             }
             serialport::ErrorKind::NoDevice => LinkError::Gone(path.into()),
-            serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied) => LinkError::Io(format!(
-                "{path}: permission denied (on Linux, join the dialout group)"
-            )),
+            serialport::ErrorKind::Io(io::ErrorKind::PermissionDenied) => {
+                LinkError::Permission { path: path.into() }
+            }
             serialport::ErrorKind::Io(io::ErrorKind::NotFound) => LinkError::Gone(path.into()),
             _ if text.contains("busy")
                 || text.contains("Busy")

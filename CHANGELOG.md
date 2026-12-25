@@ -7,6 +7,14 @@ evidence are in [docs/releases](docs/releases/).
 
 ## Unreleased
 
+### Fixed
+
+- Linux: when the user may not open the serial port, `voloo status` and other commands
+  say so instead of "No Voloo connected. Check the USB data cable", and name the group
+  that owns the port (`uucp` on Arch, `dialout` on Debian/Ubuntu) with the command to
+  join it. The dashboard, `voloo faults` and `voloo doctor` report it as
+  `LINK_PERMISSION`.
+
 ## 0.9.0 - 2026-12-09
 
 ### Added

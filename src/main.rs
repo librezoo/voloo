@@ -838,9 +838,14 @@ fn run(ctx: &Ctx, cmd: Cmd) -> Result<u8, OpError> {
                         .unwrap_or_default();
                     match online.as_slice() {
                         [] => {
-                            return Err(OpError::new(
-                                ErrorKind::NotFound,
-                                "No Voloo connected. Check the USB data cable.",
+                            return Err(discover::none_online(
+                                rows.as_array().into_iter().flatten().filter_map(|r| {
+                                    Some((
+                                        r["uid"].as_str()?.to_string(),
+                                        r["port"].as_str()?,
+                                        r["error"]["message"].as_str()?,
+                                    ))
+                                }),
                             ));
                         }
                         [only] if !all => {
@@ -1538,7 +1543,7 @@ fn doctor(ctx: &Ctx) -> Result<u8, OpError> {
                     "permission",
                     "fail",
                     format!("no read/write access to {}", p.path),
-                    Some("On Linux add yourself to the dialout (or uucp) group and log in again."),
+                    Some(&voloo::link::permission_fix(&p.path)),
                 );
             }
         }
@@ -1595,6 +1600,8 @@ fn doctor(ctx: &Ctx) -> Result<u8, OpError> {
                 .to_string();
             let fix = if r["error"]["code"] == "busy" {
                 "Another program holds the port (for example a Web Serial page or another tool). Close it."
+            } else if why.contains("no permission to open") {
+                "If there is no [FAIL] permission line above, only the background process lacks access: run `voloo daemon stop`, then `voloo ls`."
             } else {
                 "Reconnect the USB cable, then run `voloo status`."
             };

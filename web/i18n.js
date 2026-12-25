@@ -566,6 +566,10 @@ const messages = {
     "已丢弃迟到的响应",
     "已捨棄延遲的回應"
   ],
+  "No permission to open the port": [
+    "没有串口访问权限",
+    "沒有序列埠存取權限"
+  ],
   "Port in use by another app": [
     "串口被其他应用占用",
     "序列埠遭其他應用程式占用"
@@ -765,6 +769,10 @@ const messages = {
   "The serial port is in use by another program (for example a browser Web Serial page). Close it and retry.": [
     "串口正被其他程序占用，例如浏览器中的 Web Serial 页面。关闭占用程序后重试。",
     "序列埠正遭其他程式占用，例如瀏覽器中的 Web Serial 頁面。關閉占用程式後重試。"
+  ],
+  "Your user may not open the serial port. Run `voloo doctor` for the command that grants access; replugging does not help.": [
+    "当前用户无权打开串口。运行 `voloo doctor` 查看授权命令；重新插拔无效。",
+    "目前使用者無權開啟序列埠。執行 `voloo doctor` 查看授權命令；重新插拔無效。"
   ],
   "The USB connection was lost. The output keeps its last state; reconnect and read status before acting.": [
     "USB 连接断开，输出保持原状态。请重新连接并先读取状态，再执行操作。",

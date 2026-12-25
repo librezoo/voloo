@@ -41,6 +41,7 @@ const FAULT = localized({
   LINK_CRC_ERROR: 'Noisy connection',
   LINK_LATE_FRAME: 'Late reply discarded',
   LINK_PORT_BUSY: 'Port in use by another app',
+  LINK_PERMISSION: 'No permission to open the port',
   LINK_UNPLUGGED: 'Disconnected',
   LINK_NO_RESPONSE: 'Not responding',
   LINK_IDENTITY_MISMATCH: 'Identity mismatch',
@@ -172,7 +173,7 @@ function chipText(d) {
   return s.output_enabled ? tr('On') : tr('Off');
 }
 function offlineReason(d) {
-  const why = (d.faults || []).find((f) => f.active && ['LINK_UNPLUGGED', 'LINK_NO_RESPONSE', 'LINK_PORT_BUSY'].includes(f.code));
+  const why = (d.faults || []).find((f) => f.active && ['LINK_UNPLUGGED', 'LINK_NO_RESPONSE', 'LINK_PORT_BUSY', 'LINK_PERMISSION'].includes(f.code));
   return why ? FAULT[why.code] : tr('Not connected');
 }
 const canAct = (d) => !!d && state.live && !signedOut && d.online && !!d.status && !d.locked && !state.lockPending.has(d.uid) && !state.unknown.has(d.uid) && !state.pending.has(d.uid) && !firmwareActive(d) && !d.status.busy;
@@ -665,7 +666,9 @@ function makeSheet(uid) {
     if (state.unknown.has(uid)) items.push(h('div', { class: 'callout bad', html: ICON.warn },
       h('span', {}, h('b', {}, tr('Result unknown. ')), state.unknown.get(uid), tr(' Read the device state before doing anything else.')),
       h('button', { class: 'x', disabled: !state.live || state.pending.has(uid), onclick: () => checkState(uid) }, tr('Check state'))));
-    if (!d.online && !firmwareActive(d)) items.push(h('div', { class: 'callout warn', html: ICON.info }, h('span', {}, h('b', {}, `${offlineReason(d)}. `), tr('The output keeps whatever state it had, which is unknown from here. Reconnect the USB cable.'))));
+    if (!d.online && !firmwareActive(d)) items.push(h('div', { class: 'callout warn', html: ICON.info }, h('span', {}, h('b', {}, `${offlineReason(d)}. `), (d.faults || []).some((f) => f.active && f.code === 'LINK_PERMISSION')
+      ? tr('Your user may not open the serial port. Run `voloo doctor` for the command that grants access; replugging does not help.')
+      : tr('The output keeps whatever state it had, which is unknown from here. Reconnect the USB cable.'))));
     if (d.online && !s.output_enabled && !s.busy && s.vout_valid && s.vout_mv > 1000) items.push(h('div', { class: 'callout warn', html: ICON.info }, h('span', {}, h('b', {}, tr`The load still holds ${v2(s.vout_mv)} V. `), tr('Switching off does not drain it — hold Discharge to bring it to ≤ 1 V.'))));
     setKeyed(callouts, `${state.live}|${state.pending.has(uid)}|` + items.map((x) => x.textContent).join('|'), () => items);
 

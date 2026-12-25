@@ -94,6 +94,7 @@ pub fn open(
         let code = match e {
             crate::link::LinkError::Busy(_) => FaultCode::LinkPortBusy,
             crate::link::LinkError::Gone(_) => FaultCode::LinkUnplugged,
+            crate::link::LinkError::Permission { .. } => FaultCode::LinkPermission,
             _ => FaultCode::LinkIo,
         };
         recorder.raise(
@@ -112,6 +113,24 @@ pub fn open(
         OpError::new(kind, e.to_string())
     })?;
     attach(Transport::new(link, recorder.clone()), expected, recorder)
+}
+
+/// Error for "no device is online", given the offline ones as (UID, port, error message).
+/// A device whose port is still there is connected but unusable; blaming the cable would
+/// hide the real reason (no permission, port in use, no reply).
+pub fn none_online<'a>(offline: impl Iterator<Item = (String, &'a str, &'a str)>) -> OpError {
+    let reasons: Vec<String> = offline
+        .filter(|(_, port, _)| std::path::Path::new(port).exists())
+        .map(|(uid, _, why)| format!("Voloo {uid} is connected but cannot be used: {why}"))
+        .collect();
+    if reasons.is_empty() {
+        OpError::new(
+            ErrorKind::NotFound,
+            "No Voloo connected. Check the USB data cable.",
+        )
+    } else {
+        OpError::new(ErrorKind::LinkError, reasons.join("\n"))
+    }
 }
 
 /// Reads identity over an already-open transport and returns the bound device.

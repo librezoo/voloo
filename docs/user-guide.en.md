@@ -67,9 +67,10 @@ The device uses system USB CDC drivers; no vendor-specific driver is required. S
 | npm (Node 18+) | `npm install -g @librezoo/voloo@latest` (run it again to update, then `voloo daemon stop` and `voloo ls` to restart the background process) — or run without installing: `npx @librezoo/voloo@latest ls` |
 | A downloaded binary | put `voloo` (`voloo.exe`) on your `PATH` |
 
-On Linux, add yourself to the serial group once and log in again:
-`sudo usermod -aG dialout $USER` (`uucp` on Arch). `voloo doctor` tells you if this is
-needed.
+On Linux, add yourself to the serial group once: `sudo usermod -aG dialout $USER` on
+Debian, Ubuntu and Fedora, `sudo usermod -aG uucp $USER` on Arch. Then run
+`voloo daemon stop`, log out and log in again. `voloo doctor` tells you if this is needed
+and prints the command for your machine.
 
 No hardware yet? `voloo demo` opens the dashboard with simulated devices.
 

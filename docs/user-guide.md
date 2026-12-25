@@ -39,6 +39,16 @@ voloo ls
 npx @librezoo/voloo@latest ls
 ```
 
+Linux 用户首次使用前，需要加入串口用户组。Arch 系使用 `uucp`，Debian、Ubuntu 和 Fedora 使用 `dialout`；`voloo doctor` 会给出适合本机的命令：
+
+```sh
+sudo usermod -aG uucp $USER      # Arch、Manjaro
+sudo usermod -aG dialout $USER   # Debian、Ubuntu、Fedora
+voloo daemon stop
+```
+
+然后注销并重新登录。
+
 没有硬件也能先体验仪表盘：
 
 ```sh
@@ -424,7 +434,7 @@ voloo api-info --json
 | 问题 | 处理方法 |
 | --- | --- |
 | `voloo ls` 没有设备 | 运行 `voloo doctor`；换一根支持数据的 USB 线，检查 USB 口和系统权限 |
-| Linux 提示串口权限不足 | 按 `voloo doctor` 的提示处理串口用户组；常见为 `dialout`，部分发行版使用 `uucp`，修改后重新登录 |
+| Linux 提示串口权限不足 | 运行 `voloo doctor` 给出的命令加入串口用户组（Arch 为 `uucp`，Debian/Ubuntu 为 `dialout`），再执行 `voloo daemon stop`，然后注销并重新登录 |
 | 提示端口被其他程序占用 | 关闭占用串口的其他工具或浏览器串口页面 |
 | 离线或没有响应 | 先检查连接，再执行 `voloo status 设备名`；USB 断线不代表输出已关断，设备会保留原来的输出状态 |
 | VIN / VOUT 无法读取 | 这不是 0 V；检查独立电源、接线和接地 |

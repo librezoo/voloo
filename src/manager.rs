@@ -528,10 +528,10 @@ impl Manager {
         match id {
             None => match online.as_slice() {
                 [only] => Ok(only.uid),
-                [] => Err(OpError::new(
-                    ErrorKind::NotFound,
-                    "No Voloo connected. Check the USB data cable.",
-                )),
+                [] => Err(discover::none_online(devices.iter().filter_map(|d| {
+                    let error = d.error.as_ref()?;
+                    Some((d.uid.to_string(), d.port.as_str(), error.message.as_str()))
+                }))),
                 many => Err(OpError::new(
                     ErrorKind::InvalidArgument,
                     format!(
