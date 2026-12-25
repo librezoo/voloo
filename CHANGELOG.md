@@ -7,6 +7,8 @@ evidence are in [docs/releases](docs/releases/).
 
 ## Unreleased
 
+## 0.9.1 - 2026-12-25
+
 ### Fixed
 
 - Linux: when the user may not open the serial port, `voloo status` and other commands
